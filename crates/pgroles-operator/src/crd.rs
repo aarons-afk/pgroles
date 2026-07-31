@@ -773,18 +773,17 @@ pub(crate) fn is_valid_set_role_identifier(s: &str) -> bool {
 }
 
 /// Validate a Kubernetes Secret name per RFC 1123 DNS subdomain rules:
-/// lowercase alpha start, alphanumeric end, body allows lowercase alpha,
+/// lowercase alphanumeric start and end, body allows lowercase alpha,
 /// digits, `-`, and `.`.
 fn is_valid_secret_name(name: &str) -> bool {
     if name.is_empty() || name.len() > crate::password::MAX_SECRET_NAME_LENGTH {
         return false;
     }
     let bytes = name.as_bytes();
-    // RFC 1123: must start with a lowercase letter.
-    if !bytes[0].is_ascii_lowercase() {
-        return false;
-    }
-    if !bytes[bytes.len() - 1].is_ascii_lowercase() && !bytes[bytes.len() - 1].is_ascii_digit() {
+    // RFC 1123: must start and end with a lowercase alphanumeric. Digits are
+    // permitted in the leading position (e.g. `9db-creds` is a legal name).
+    let is_lower_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !is_lower_alnum(bytes[0]) || !is_lower_alnum(bytes[bytes.len() - 1]) {
         return false;
     }
     bytes
@@ -2538,6 +2537,34 @@ mod tests {
                 "sslMode '{mode}' should be accepted"
             );
         }
+    }
+
+    /// RFC 1123 subdomains may start with a digit, so a Secret named
+    /// `9db-creds` is legal and must not be rejected.
+    #[test]
+    fn is_valid_secret_name_accepts_digit_leading_names() {
+        for name in ["9db-creds", "0", "1a", "9db.creds", "db-creds9"] {
+            assert!(is_valid_secret_name(name), "should accept {name}");
+        }
+    }
+
+    #[test]
+    fn is_valid_secret_name_rejects_invalid_boundaries_and_characters() {
+        for name in [
+            "",
+            "-db-creds",
+            "db-creds-",
+            ".db-creds",
+            "db-creds.",
+            "DB-creds",
+            "db_creds",
+            "db creds",
+        ] {
+            assert!(!is_valid_secret_name(name), "should reject {name:?}");
+        }
+        assert!(!is_valid_secret_name(
+            &"a".repeat(crate::password::MAX_SECRET_NAME_LENGTH + 1)
+        ));
     }
 
     #[test]
