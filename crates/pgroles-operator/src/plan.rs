@@ -1088,6 +1088,12 @@ fn generate_plan_name(policy_name: &str, sql_hash: &str) -> String {
     } else {
         policy_name.to_string()
     };
+    // Truncation can land on a `.` or `-`. Appending `-plan-...` after a
+    // trailing `.` would start a new DNS label with `-`, which the API server
+    // rejects, so trim the separators the cut exposed. Only `.` and `-` are
+    // trimmed: a legal policy name starts with an alphanumeric, so this can
+    // never empty the prefix.
+    let prefix = prefix.trim_end_matches(['.', '-']);
     format!("{prefix}-plan-{timestamp}-{suffix}")
 }
 
@@ -1109,11 +1115,6 @@ fn format_timestamp_compact() -> String {
 /// Sanitize a string for use as a Kubernetes label value: <= 63 chars,
 /// alphanumerics/`.`/`-`/`_` only, starting and ending with an alphanumeric.
 fn sanitize_label_value(value: &str) -> String {
-    let sanitized: String = value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                c
     let sanitized: String = value
         .trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
         .chars()
@@ -1579,6 +1580,54 @@ mod tests {
         let name = generate_plan_name(&"é".repeat(140), hash);
         assert!(name.len() <= 249);
         assert!(name.ends_with("-abcdef012345"));
+    }
+
+    /// A policy name long enough to be truncated can put a `.` or `-` at the
+    /// cut. Appending `-plan-...` straight after a `.` starts a new DNS label
+    /// with `-`, which the API server rejects.
+    #[test]
+    fn generate_plan_name_trims_separator_exposed_by_truncation() {
+        let hash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        // 253 chars (the Kubernetes maximum) with `.` landing exactly on the cut.
+        for separator in ['.', '-'] {
+            let policy_name = format!("{}{separator}{}", "a".repeat(214), "b".repeat(38));
+            assert_eq!(policy_name.len(), 253);
+
+            let name = generate_plan_name(&policy_name, hash);
+            assert!(name.len() <= 249);
+            assert!(
+                is_dns1123_subdomain(&name),
+                "not a valid resource name: {name}"
+            );
+            assert!(
+                name.contains("a-plan-"),
+                "separator should be trimmed before the suffix: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn generate_plan_name_keeps_interior_dots() {
+        let hash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let name = generate_plan_name("team.alpha.orders", hash);
+        assert!(name.starts_with("team.alpha.orders-plan-"));
+        assert!(is_dns1123_subdomain(&name), "{name}");
+    }
+
+    /// RFC 1123 DNS subdomain: dot-separated labels, each starting and ending
+    /// with a lowercase alphanumeric, body also allowing `-`.
+    fn is_dns1123_subdomain(name: &str) -> bool {
+        if name.is_empty() || name.len() > 253 {
+            return false;
+        }
+        name.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
     }
 
     #[test]
